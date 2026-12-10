@@ -1,0 +1,205 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/urfave/cli/v3"
+)
+
+// minTokenLen is the shortest accepted token.
+// It is the length of crypto/rand.Text, which carries 128 bits of randomness.
+const minTokenLen = 26
+
+// serveMCP serves an MCP endpoint that controls the fan.
+// It returns when ctx is canceled (interrupt or SIGTERM).
+func serveMCP(ctx context.Context, cmd *cli.Command) error {
+	token := cmd.String("token")
+	if len(token) < minTokenLen {
+		return fmt.Errorf("set a token of at least %d characters with --token or DYSON_TOKEN, e.g. DYSON_TOKEN=%s",
+			minTokenLen, rand.Text())
+	}
+	path := cmd.String("path")
+	if path == "" || !strings.HasPrefix(path, "/") || strings.Contains(path, "?") {
+		return fmt.Errorf("invalid path %q (want an absolute path like /mcp)", path)
+	}
+	cat, err := loadCatalog(cmd.String("devices"))
+	if err != nil {
+		return err
+	}
+
+	server := newMCPServer(cat, cmd.Bool("dry-run"), cmd.Duration("timeout"))
+	var handler http.Handler = mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
+		return server
+	}, &mcp.StreamableHTTPOptions{
+		Stateless:                  true, // old clients and the 2026-07-28 transport
+		JSONResponse:               true,
+		DisableLocalhostProtection: true, // a reverse proxy forwards a public Host
+	})
+
+	mux := http.NewServeMux()
+	mux.Handle(path, requireBearer(token, handler))
+	srv := &http.Server{
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+
+	ln, err := net.Listen("tcp", cmd.String("listen"))
+	if err != nil {
+		return err
+	}
+	errc := make(chan error, 1)
+	go func() { errc <- srv.Serve(ln) }()
+
+	fmt.Fprintf(cmd.Root().Writer, "listening on http://%s%s\n", ln.Addr(), path)
+
+	select {
+	case <-ctx.Done():
+		shut, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if err := srv.Shutdown(shut); err != nil {
+			return err
+		}
+		<-errc
+		return nil
+	case err := <-errc:
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
+	}
+}
+
+func requireBearer(token string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		scheme, got, _ := strings.Cut(r.Header.Get("Authorization"), " ")
+		if !strings.EqualFold(scheme, "Bearer") || subtle.ConstantTimeCompare([]byte(got), []byte(token)) != 1 {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="dyson"`)
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+type deviceInput struct {
+	Device string `json:"device,omitempty" jsonschema:"device name or serial. Omit when only one device is configured. Use \"all\" for every device."`
+}
+
+type heatInput struct {
+	Device     string   `json:"device,omitempty" jsonschema:"device name or serial. Omit when only one device is configured."`
+	On         *bool    `json:"on" jsonschema:"true turns the heater on (and the fan, if it was off). false turns the heater off and leaves the fan as it is."`
+	Celsius    *float64 `json:"celsius,omitempty" jsonschema:"target in °C, from 1 to 37. Omit to keep the current target."`
+	Fahrenheit *float64 `json:"fahrenheit,omitempty" jsonschema:"target in °F. Omit to keep the current target. Do not send both celsius and fahrenheit."`
+}
+
+type fanInput struct {
+	Device string `json:"device,omitempty" jsonschema:"device name or serial. Omit when only one device is configured."`
+	On     *bool  `json:"on" jsonschema:"true turns the fan on. false turns the fan off and the heater off."`
+	Speed  *int   `json:"speed,omitempty" jsonschema:"speed from 1 to 10, used when turning the fan on."`
+}
+
+type mcpTools struct {
+	cat     catalog
+	dry     bool
+	timeout time.Duration
+}
+
+func newMCPServer(cat catalog, dry bool, timeout time.Duration) *mcp.Server {
+	t := &mcpTools{cat: cat, dry: dry, timeout: timeout}
+	server := mcp.NewServer(&mcp.Implementation{Name: "dyson-mcp", Version: "0"}, &mcp.ServerOptions{
+		Instructions: fmt.Sprintf(
+			"Controls a Dyson purifier heater over MQTT on the local network. Devices: %s. "+
+				"Heat targets are 1°C to 37°C; fahrenheit is accepted too. "+
+				"Omit device when only one is configured. "+
+				"list_devices does not touch the fan. The other tools talk to it on the LAN.",
+			cat.names(),
+		),
+	})
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "list_devices",
+		Description: "List configured fans. Does not connect or show the MQTT password.",
+	}, t.listDevices)
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "get_status",
+		Description: "Read heat, fan, target temperature, and the room sensor.",
+	}, t.getStatus)
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "set_heat",
+		Description: "Turn the heater on or off, and optionally set the target temperature.",
+	}, t.setHeat)
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "set_fan",
+		Description: "Turn the fan on or off, and optionally set its speed from 1 to 10. Off also turns the heater off.",
+	}, t.setFan)
+	return server
+}
+
+func (t *mcpTools) listDevices(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
+	return textResult(formatDevices(t.cat)), nil, nil
+}
+
+func (t *mcpTools) getStatus(ctx context.Context, _ *mcp.CallToolRequest, in deviceInput) (*mcp.CallToolResult, any, error) {
+	return toolOutcome(runStatus(ctx, t.cat, t.dry, t.timeout, in.Device))
+}
+
+func (t *mcpTools) setHeat(ctx context.Context, _ *mcp.CallToolRequest, in heatInput) (*mcp.CallToolResult, any, error) {
+	if in.On == nil {
+		return nil, nil, fmt.Errorf("set on to true or false")
+	}
+	return toolOutcome(runHeat(ctx, t.cat, t.dry, t.timeout, heatRequest{
+		device:     in.Device,
+		on:         *in.On,
+		celsius:    in.Celsius,
+		fahrenheit: in.Fahrenheit,
+	}))
+}
+
+func (t *mcpTools) setFan(ctx context.Context, _ *mcp.CallToolRequest, in fanInput) (*mcp.CallToolResult, any, error) {
+	if in.On == nil {
+		return nil, nil, fmt.Errorf("set on to true or false")
+	}
+	return toolOutcome(runFan(ctx, t.cat, t.dry, t.timeout, fanRequest{
+		device: in.Device,
+		on:     *in.On,
+		speed:  in.Speed,
+	}))
+}
+
+func toolOutcome(text string, err error) (*mcp.CallToolResult, any, error) {
+	if err != nil && text == "" {
+		return nil, nil, err
+	}
+	res := textResult(text)
+	if err != nil {
+		res.IsError = true
+		res.Content = append(res.Content, &mcp.TextContent{Text: err.Error() + "\n"})
+	}
+	return res, nil, nil
+}
+
+func textResult(text string) *mcp.CallToolResult {
+	return &mcp.CallToolResult{
+		Content: []mcp.Content{&mcp.TextContent{Text: text}},
+	}
+}
+
+func formatDevices(cat catalog) string {
+	var b strings.Builder
+	for _, d := range cat.devices {
+		host := d.host
+		if host == "" {
+			host = "-"
+		}
+		fmt.Fprintf(&b, "%s %s %s %s\n", d.name, d.serial, d.topic, host)
+	}
+	return b.String()
+}
