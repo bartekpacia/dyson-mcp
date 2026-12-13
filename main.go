@@ -144,10 +144,14 @@ func main() {
 			},
 			{
 				Name:  "mcp",
-				Usage: "serve an MCP endpoint that controls the fan",
+				Usage: "serve MCP and a JSON API that control the fan",
 				Description: "Listens for MCP clients at http://LISTEN/PATH, default http://127.0.0.1:8081/mcp.\n" +
+					"The same port serves a JSON API under /v1/ for the Shortcuts app.\n" +
 					"Every request needs the header \"Authorization: Bearer TOKEN\";\n" +
 					"set the token with --token or DYSON_TOKEN.\n\n" +
+					"The default listen address is only this computer.\n" +
+					"An iPhone cannot open 127.0.0.1. To use Shortcuts on the LAN,\n" +
+					"pass --listen 0.0.0.0:8081 and use this computer's LAN address in the shortcut.\n\n" +
 					"The process has to be on the same network as the fan.\n" +
 					"Put a TLS reverse proxy in front of it before exposing it on the internet;\n" +
 					"over plain HTTP the token would travel in the clear.",
