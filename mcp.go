@@ -31,6 +31,9 @@ func serveMCP(ctx context.Context, cmd *cli.Command) error {
 	if path == "" || !strings.HasPrefix(path, "/") || strings.Contains(path, "?") {
 		return fmt.Errorf("invalid path %q (want an absolute path like /mcp)", path)
 	}
+	if path == "/v1" || strings.HasPrefix(path, "/v1/") {
+		return fmt.Errorf("path %q clashes with the HTTP API at /v1/", path)
+	}
 	cat, err := loadCatalog(cmd.String("devices"))
 	if err != nil {
 		return err
@@ -47,6 +50,7 @@ func serveMCP(ctx context.Context, cmd *cli.Command) error {
 
 	mux := http.NewServeMux()
 	mux.Handle(path, requireBearer(token, handler))
+	mux.Handle("/v1/", requireBearer(token, newAPI(cat, cmd.Bool("dry-run"), cmd.Duration("timeout"))))
 	srv := &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: 5 * time.Second,
@@ -60,6 +64,12 @@ func serveMCP(ctx context.Context, cmd *cli.Command) error {
 	go func() { errc <- srv.Serve(ln) }()
 
 	fmt.Fprintf(cmd.Root().Writer, "listening on http://%s%s\n", ln.Addr(), path)
+	fmt.Fprintf(cmd.Root().Writer, "api on http://%s/v1/\n", ln.Addr())
+	if host, _, err := net.SplitHostPort(ln.Addr().String()); err == nil {
+		if ip := net.ParseIP(host); ip != nil && ip.IsUnspecified() {
+			fmt.Fprintf(cmd.Root().Writer, "the phone cannot use %s; put this computer's LAN address in the shortcut\n", host)
+		}
+	}
 
 	select {
 	case <-ctx.Done():

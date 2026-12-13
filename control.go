@@ -21,10 +21,18 @@ type fanRequest struct {
 	speed  *int
 }
 
+// clientError means the request itself is wrong: an unknown device,
+// a bad temperature, a speed while the fan is off.
+// The fan was not contacted. The HTTP API answers 400.
+// A failure while talking to the fan is not a clientError.
+type clientError struct{ error }
+
+func (e clientError) Unwrap() error { return e.error }
+
 func runHeat(ctx context.Context, cat catalog, dry bool, timeout time.Duration, in heatRequest) (string, error) {
 	hmax, err := targetHmax(in.celsius, in.fahrenheit)
 	if err != nil {
-		return "", err
+		return "", clientError{err}
 	}
 	data := heatCommand(in.on, hmax)
 	return runSet(ctx, cat, in.device, dry, timeout, data)
@@ -32,10 +40,10 @@ func runHeat(ctx context.Context, cat catalog, dry bool, timeout time.Duration, 
 
 func runFan(ctx context.Context, cat catalog, dry bool, timeout time.Duration, in fanRequest) (string, error) {
 	if !in.on && in.speed != nil {
-		return "", fmt.Errorf("speed needs the fan on")
+		return "", clientError{fmt.Errorf("speed needs the fan on")}
 	}
 	if in.speed != nil && (*in.speed < 1 || *in.speed > 10) {
-		return "", fmt.Errorf("invalid speed %d (want 1 to 10)", *in.speed)
+		return "", clientError{fmt.Errorf("invalid speed %d (want 1 to 10)", *in.speed)}
 	}
 	return runSet(ctx, cat, in.device, dry, timeout, fanCommand(in.on, in.speed))
 }
@@ -65,7 +73,7 @@ func hasHeatAndFan(f map[string]string) bool {
 func run(ctx context.Context, cat catalog, name string, dry bool, timeout time.Duration, payload []byte, ready func(map[string]string) bool, settle time.Duration) (string, error) {
 	devs, err := cat.resolve(name)
 	if err != nil {
-		return "", err
+		return "", clientError{err}
 	}
 	var b strings.Builder
 	var errs []error

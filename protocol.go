@@ -79,7 +79,9 @@ func targetHmax(celsius, fahrenheit *float64) (string, error) {
 	if celsius == nil {
 		return "", nil
 	}
-	if *celsius < 1 || *celsius > 37 {
+	// NaN is neither < 1 nor > 37, so it used to pass this check and
+	// become a heat command near 0°C.
+	if math.IsNaN(*celsius) || math.IsInf(*celsius, 0) || *celsius < 1 || *celsius > 37 {
 		return "", fmt.Errorf("temperature %.1f°C is outside 1°C to 37°C", *celsius)
 	}
 	// 23.4 is not an exact float. Round in milli-celsius, then to deci-kelvin.
