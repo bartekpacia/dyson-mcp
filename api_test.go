@@ -177,7 +177,41 @@ func TestAPI(t *testing.T) {
 		}, "not both")
 	})
 	t.Run("unknown JSON field", func(t *testing.T) {
-		assert400(t, http.MethodPost, base+"/v1/heat", map[string]any{"on": true, "device": "purifier", "farenheit": 74}, "unknown field")
+		assert400(t, http.MethodPost, base+"/v1/heat", map[string]any{"on": true, "device": "purifier", "farenheit": 74}, "unknown parameter")
+	})
+	t.Run("heat at 74F by query", func(t *testing.T) {
+		status, body := apiRaw(t, http.MethodPost, base+"/v1/heat?on=true&fahrenheit=74&device=purifier", "")
+		if status != http.StatusOK {
+			t.Fatalf("status = %d, want 200 (%s)", status, body)
+		}
+		assertCommand(t, apiOutput(t, body), "purifier", "527M/ABC-US-EXAMPLE01/command", map[string]string{
+			"fpwr": "ON",
+			"hmod": "HEAT",
+			"hmax": "2965",
+		})
+	})
+	t.Run("Shortcuts text values", func(t *testing.T) {
+		status, body := apiRaw(t, http.MethodPost, base+"/v1/heat", `{"device":"purifier","on":"true","fahrenheit":"74"}`)
+		if status != http.StatusOK {
+			t.Fatalf("status = %d, want 200 (%s)", status, body)
+		}
+		if strings.Contains(body, "heatJSON") {
+			t.Fatalf("internal name in body: %s", body)
+		}
+		assertCommand(t, apiOutput(t, body), "purifier", "527M/ABC-US-EXAMPLE01/command", map[string]string{
+			"fpwr": "ON",
+			"hmod": "HEAT",
+			"hmax": "2965",
+		})
+	})
+	t.Run("NaN is not a temperature", func(t *testing.T) {
+		status, body := apiRaw(t, http.MethodPost, base+"/v1/heat?on=true&fahrenheit=NaN&device=purifier", "")
+		if status != http.StatusBadRequest || !strings.Contains(body, "outside 1°C to 37°C") {
+			t.Fatalf("status = %d, body = %s", status, body)
+		}
+		if strings.Contains(body, "2732") || strings.Contains(body, "hmax") {
+			t.Fatalf("NaN produced a command: %s", body)
+		}
 	})
 	t.Run("query and body together", func(t *testing.T) {
 		assert400(t, http.MethodPost, base+"/v1/heat?on=true", map[string]any{"on": false, "device": "purifier"}, "not both")

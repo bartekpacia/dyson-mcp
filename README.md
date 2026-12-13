@@ -68,10 +68,11 @@ POST /v1/fan?on=off
 
 `device` is the name or the serial.
 Omit it when only one fan is configured.
-`on` is `true` or `false` in JSON.
-The query string also accepts `on` and `off`.
-A JSON body replaces the query, for example `{"on": true, "fahrenheit": 74}`.
-Do not send both.
+`on` is true, false, on, or off.
+A JSON body replaces the query.
+A Shortcuts variable is text, so numbers and `on` may be strings:
+`{"on": "true", "fahrenheit": "74"}`.
+Do not send both a body and a query.
 Heat targets remain 1°C to 37°C.
 
 The call waits until the fan confirms, which can take a few seconds.

@@ -59,17 +59,25 @@ func (h *apiHandler) devices(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *apiHandler) status(w http.ResponseWriter, r *http.Request) {
-	device, err := queryDevice(r.URL.Query())
+	m, err := queryParams(r.URL.Query())
+	if err == nil {
+		err = allowOnly(m, "device")
+	}
 	if err != nil {
 		writeCall(w, "", err)
 		return
 	}
-	text, err := runStatus(r.Context(), h.cat, h.dry, h.timeout, device)
+	text, err := runStatus(r.Context(), h.cat, h.dry, h.timeout, m["device"])
 	writeCall(w, text, err)
 }
 
 func (h *apiHandler) heat(w http.ResponseWriter, r *http.Request) {
-	in, err := decodeHeat(w, r)
+	m, err := readParams(w, r)
+	if err != nil {
+		writeCall(w, "", err)
+		return
+	}
+	in, err := heatFrom(m)
 	if err != nil {
 		writeCall(w, "", err)
 		return
@@ -79,7 +87,12 @@ func (h *apiHandler) heat(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *apiHandler) fan(w http.ResponseWriter, r *http.Request) {
-	in, err := decodeFan(w, r)
+	m, err := readParams(w, r)
+	if err != nil {
+		writeCall(w, "", err)
+		return
+	}
+	in, err := fanFrom(m)
 	if err != nil {
 		writeCall(w, "", err)
 		return
@@ -88,74 +101,22 @@ func (h *apiHandler) fan(w http.ResponseWriter, r *http.Request) {
 	writeCall(w, text, err)
 }
 
-type heatJSON struct {
-	Device     string   `json:"device"`
-	On         *bool    `json:"on"`
-	Celsius    *float64 `json:"celsius"`
-	Fahrenheit *float64 `json:"fahrenheit"`
-}
-
-type fanJSON struct {
-	Device string `json:"device"`
-	On     *bool  `json:"on"`
-	Speed  *int   `json:"speed"`
-}
-
-func decodeHeat(w http.ResponseWriter, r *http.Request) (heatRequest, error) {
-	var in heatJSON
-	if err := decodeParams(w, r, &in, func(q url.Values) error {
-		return fillHeatQuery(&in, q)
-	}); err != nil {
-		return heatRequest{}, err
-	}
-	if in.On == nil {
-		return heatRequest{}, clientError{errors.New("set on to true or false")}
-	}
-	return heatRequest{
-		device:     in.Device,
-		on:         *in.On,
-		celsius:    in.Celsius,
-		fahrenheit: in.Fahrenheit,
-	}, nil
-}
-
-func decodeFan(w http.ResponseWriter, r *http.Request) (fanRequest, error) {
-	var in fanJSON
-	if err := decodeParams(w, r, &in, func(q url.Values) error {
-		return fillFanQuery(&in, q)
-	}); err != nil {
-		return fanRequest{}, err
-	}
-	if in.On == nil {
-		return fanRequest{}, clientError{errors.New("set on to true or false")}
-	}
-	return fanRequest{device: in.Device, on: *in.On, speed: in.Speed}, nil
-}
-
-// decodeParams reads a JSON object, or query parameters when the body is empty.
-// Shortcuts can either post JSON or put the same fields in the URL.
+// readParams reads a JSON object, or query parameters when the body is empty.
+// Both become strings, so a Shortcuts variable can be text ("74", "on")
+// or a real JSON number or boolean.
 // Sending both is rejected so a typo in one place cannot be silently ignored.
-func decodeParams(w http.ResponseWriter, r *http.Request, dst any, fromQuery func(url.Values) error) error {
+func readParams(w http.ResponseWriter, r *http.Request) (map[string]string, error) {
 	body, err := readBody(w, r)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if len(bytes.TrimSpace(body)) == 0 {
-		return fromQuery(r.URL.Query())
+		return queryParams(r.URL.Query())
 	}
 	if r.URL.RawQuery != "" {
-		return clientError{errors.New("send a JSON body or query parameters, not both")}
+		return nil, clientError{errors.New("send a JSON body or query parameters, not both")}
 	}
-	dec := json.NewDecoder(bytes.NewReader(body))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(dst); err != nil {
-		return clientError{fmt.Errorf("invalid JSON body: %w", err)}
-	}
-	var extra any
-	if err := dec.Decode(&extra); err != io.EOF {
-		return clientError{errors.New("invalid JSON body: extra data")}
-	}
-	return nil
+	return jsonParams(body)
 }
 
 func readBody(w http.ResponseWriter, r *http.Request) ([]byte, error) {
@@ -163,80 +124,134 @@ func readBody(w http.ResponseWriter, r *http.Request) ([]byte, error) {
 	return io.ReadAll(http.MaxBytesReader(w, r.Body, 4096))
 }
 
-func fillHeatQuery(in *heatJSON, q url.Values) error {
+func queryParams(q url.Values) (map[string]string, error) {
+	m := make(map[string]string, len(q))
 	for key, values := range q {
 		if len(values) != 1 {
-			return clientError{fmt.Errorf("set %s once", key)}
+			return nil, clientError{fmt.Errorf("set %s once", key)}
 		}
-		v := values[0]
-		switch key {
-		case "device":
-			in.Device = v
-		case "on":
-			on, err := parseAPIBool(v)
-			if err != nil {
-				return clientError{err}
-			}
-			in.On = &on
-		case "celsius":
-			f, err := parseQueryFloat(v, "celsius")
-			if err != nil {
-				return clientError{err}
-			}
-			in.Celsius = &f
-		case "fahrenheit":
-			f, err := parseQueryFloat(v, "fahrenheit")
-			if err != nil {
-				return clientError{err}
-			}
-			in.Fahrenheit = &f
+		m[key] = values[0]
+	}
+	return m, nil
+}
+
+func jsonParams(body []byte) (map[string]string, error) {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	var raw map[string]any
+	if err := dec.Decode(&raw); err != nil || raw == nil {
+		return nil, clientError{errors.New("invalid JSON body")}
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return nil, clientError{errors.New("invalid JSON body")}
+	}
+	m := make(map[string]string, len(raw))
+	for key, value := range raw {
+		if value == nil {
+			continue
+		}
+		switch v := value.(type) {
+		case string:
+			m[key] = v
+		case bool:
+			m[key] = strconv.FormatBool(v)
+		case json.Number:
+			m[key] = v.String()
 		default:
+			return nil, clientError{fmt.Errorf("%s must be a string, number, or boolean", key)}
+		}
+	}
+	return m, nil
+}
+
+func heatFrom(m map[string]string) (heatRequest, error) {
+	if err := allowOnly(m, "device", "on", "celsius", "fahrenheit"); err != nil {
+		return heatRequest{}, err
+	}
+	on, ok, err := fieldBool(m, "on")
+	if err != nil {
+		return heatRequest{}, err
+	}
+	if !ok {
+		return heatRequest{}, clientError{errors.New("set on to true or false")}
+	}
+	celsius, err := fieldFloat(m, "celsius")
+	if err != nil {
+		return heatRequest{}, err
+	}
+	fahrenheit, err := fieldFloat(m, "fahrenheit")
+	if err != nil {
+		return heatRequest{}, err
+	}
+	return heatRequest{device: m["device"], on: on, celsius: celsius, fahrenheit: fahrenheit}, nil
+}
+
+func fanFrom(m map[string]string) (fanRequest, error) {
+	if err := allowOnly(m, "device", "on", "speed"); err != nil {
+		return fanRequest{}, err
+	}
+	on, ok, err := fieldBool(m, "on")
+	if err != nil {
+		return fanRequest{}, err
+	}
+	if !ok {
+		return fanRequest{}, clientError{errors.New("set on to true or false")}
+	}
+	speed, err := fieldSpeed(m)
+	if err != nil {
+		return fanRequest{}, err
+	}
+	return fanRequest{device: m["device"], on: on, speed: speed}, nil
+}
+
+func allowOnly(m map[string]string, keys ...string) error {
+	ok := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		ok[key] = true
+	}
+	for key := range m {
+		if !ok[key] {
 			return clientError{fmt.Errorf("unknown parameter %q", key)}
 		}
 	}
 	return nil
 }
 
-func fillFanQuery(in *fanJSON, q url.Values) error {
-	for key, values := range q {
-		if len(values) != 1 {
-			return clientError{fmt.Errorf("set %s once", key)}
-		}
-		v := values[0]
-		switch key {
-		case "device":
-			in.Device = v
-		case "on":
-			on, err := parseAPIBool(v)
-			if err != nil {
-				return clientError{err}
-			}
-			in.On = &on
-		case "speed":
-			n, err := parseSpeed(v)
-			if err != nil {
-				return clientError{err}
-			}
-			in.Speed = n
-		default:
-			return clientError{fmt.Errorf("unknown parameter %q", key)}
-		}
+func fieldBool(m map[string]string, key string) (bool, bool, error) {
+	s, ok := m[key]
+	if !ok {
+		return false, false, nil
 	}
-	return nil
+	v, err := parseAPIBool(s)
+	if err != nil {
+		return false, false, clientError{err}
+	}
+	return v, true, nil
 }
 
-func queryDevice(q url.Values) (string, error) {
-	device := ""
-	for key, values := range q {
-		if key != "device" {
-			return "", clientError{fmt.Errorf("unknown parameter %q", key)}
-		}
-		if len(values) != 1 {
-			return "", clientError{fmt.Errorf("set %s once", key)}
-		}
-		device = values[0]
+func fieldFloat(m map[string]string, key string) (*float64, error) {
+	s, ok := m[key]
+	if !ok {
+		return nil, nil
 	}
-	return device, nil
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil {
+		return nil, clientError{fmt.Errorf("invalid %s %q", key, s)}
+	}
+	return &v, nil
+}
+
+func fieldSpeed(m map[string]string) (*int, error) {
+	s, ok := m["speed"]
+	if !ok {
+		return nil, nil
+	}
+	n, err := parseSpeed(s)
+	if err != nil {
+		return nil, clientError{err}
+	}
+	return n, nil
 }
 
 func parseAPIBool(s string) (bool, error) {
@@ -248,14 +263,6 @@ func parseAPIBool(s string) (bool, error) {
 	default:
 		return false, fmt.Errorf("want true or false, not %q", s)
 	}
-}
-
-func parseQueryFloat(s, name string) (float64, error) {
-	v, err := strconv.ParseFloat(s, 64)
-	if err != nil {
-		return 0, fmt.Errorf("invalid %s %q", name, s)
-	}
-	return v, nil
 }
 
 func writeCall(w http.ResponseWriter, text string, err error) {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -30,6 +31,14 @@ func TestTargetHmax(t *testing.T) {
 	low := 0.0
 	if _, err := targetHmax(&low, nil); err == nil {
 		t.Fatal("0°C was accepted")
+	}
+	nan := math.NaN()
+	if _, err := targetHmax(&nan, nil); err == nil || !strings.Contains(err.Error(), "outside 1°C to 37°C") {
+		t.Fatalf("NaN error = %v", err)
+	}
+	inf := math.Inf(1)
+	if _, err := targetHmax(nil, &inf); err == nil {
+		t.Fatal("+Inf was accepted")
 	}
 	got, err = targetHmax(nil, nil)
 	if err != nil || got != "" {
