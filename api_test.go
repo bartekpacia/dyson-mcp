@@ -138,18 +138,25 @@ func TestAPI(t *testing.T) {
 			"hmod": "OFF",
 		})
 	})
-	t.Run("status requests state", func(t *testing.T) {
+	t.Run("status requests state and sensors", func(t *testing.T) {
 		status, body := apiRaw(t, http.MethodGet, base+"/v1/status?device=purifier", "")
 		if status != http.StatusOK {
 			t.Fatalf("status = %d, want 200 (%s)", status, body)
 		}
-		msg, data := commandParts(t, apiOutput(t, body))
-		if msg["msg"] != "REQUEST-CURRENT-STATE" || msg["mode-reason"] != "LAPP" {
-			t.Fatalf("message = %v", msg)
+		assertStatusRequests(t, apiOutput(t, body))
+	})
+	t.Run("rotation angles", func(t *testing.T) {
+		status, body := apiJSON(t, http.MethodPost, base+"/v1/rotation", map[string]any{
+			"device": "purifier", "on": true, "low": 5, "high": 355,
+		})
+		if status != http.StatusOK {
+			t.Fatalf("status = %d, want 200 (%s)", status, body)
 		}
-		if len(data) != 0 {
-			t.Fatalf("request had data %v", data)
-		}
+		assertCommand(t, apiOutput(t, body), "purifier", "527M/ABC-US-EXAMPLE01/command", map[string]string{
+			"oson": "ON",
+			"osal": "0005",
+			"osau": "0355",
+		})
 	})
 
 	assert400 := func(t *testing.T, method, url string, body any, want string) {
@@ -233,6 +240,9 @@ func TestAPI(t *testing.T) {
 	})
 	t.Run("speed while off", func(t *testing.T) {
 		assert400(t, http.MethodPost, base+"/v1/fan", map[string]any{"on": false, "device": "purifier", "speed": 3}, "speed needs the fan on")
+	})
+	t.Run("angle out of range", func(t *testing.T) {
+		assert400(t, http.MethodPost, base+"/v1/rotation", map[string]any{"on": true, "device": "purifier", "high": 400}, "0 to 355")
 	})
 	t.Run("GET does not change the fan", func(t *testing.T) {
 		status, _, _ := apiDo(t, http.MethodGet, base+"/v1/heat?on=true&device=purifier", token, nil)

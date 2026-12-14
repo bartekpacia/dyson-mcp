@@ -222,7 +222,7 @@ func fanFrom(m map[string]string) (fanRequest, error) {
 }
 
 func rotationFrom(m map[string]string) (rotationRequest, error) {
-	if err := allowOnly(m, "device", "on"); err != nil {
+	if err := allowOnly(m, "device", "on", "low", "high"); err != nil {
 		return rotationRequest{}, err
 	}
 	on, ok, err := fieldBool(m, "on")
@@ -232,7 +232,15 @@ func rotationFrom(m map[string]string) (rotationRequest, error) {
 	if !ok {
 		return rotationRequest{}, clientError{errors.New("set on to true or false")}
 	}
-	return rotationRequest{device: m["device"], on: on}, nil
+	low, err := fieldInt(m, "low")
+	if err != nil {
+		return rotationRequest{}, err
+	}
+	high, err := fieldInt(m, "high")
+	if err != nil {
+		return rotationRequest{}, err
+	}
+	return rotationRequest{device: m["device"], on: on, low: low, high: high}, nil
 }
 
 func allowOnly(m map[string]string, keys ...string) error {
@@ -270,6 +278,18 @@ func fieldFloat(m map[string]string, key string) (*float64, error) {
 		return nil, clientError{fmt.Errorf("invalid %s %q", key, s)}
 	}
 	return &v, nil
+}
+
+func fieldInt(m map[string]string, key string) (*int, error) {
+	s, ok := m[key]
+	if !ok {
+		return nil, nil
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		return nil, clientError{fmt.Errorf("invalid %s %q", key, s)}
+	}
+	return &n, nil
 }
 
 func fieldSpeed(m map[string]string) (*int, error) {

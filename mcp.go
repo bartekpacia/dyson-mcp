@@ -120,6 +120,8 @@ type fanInput struct {
 type rotationInput struct {
 	Device string `json:"device,omitempty" jsonschema:"device name or serial. Omit when only one device is configured."`
 	On     *bool  `json:"on" jsonschema:"true turns oscillation on. false turns it off. Heat and fan power stay as they are."`
+	Low    *int   `json:"low,omitempty" jsonschema:"lower oscillation angle in degrees, from 0 to 355. Omit to leave the current angle."`
+	High   *int   `json:"high,omitempty" jsonschema:"upper oscillation angle in degrees, from 0 to 355. Omit to leave the current angle."`
 }
 
 type mcpTools struct {
@@ -134,7 +136,13 @@ func newMCPServer(cat catalog, dry bool, timeout time.Duration) *mcp.Server {
 		Instructions: fmt.Sprintf(
 			"Controls a Dyson purifier heater over MQTT on the local network. Devices: %s. "+
 				"Heat targets are 1°C to 37°C; fahrenheit is accepted too. "+
-				"set_rotation turns oscillation on or off and leaves heat and fan power unchanged. "+
+				"get_status reads heat, fan, oscillation, room temperature, humidity, air quality "+
+				"(PM2.5, PM10, VOC, NO2, and formaldehyde when the fan sends it), filter life, "+
+				"errors, and a raw dump of every MQTT field. "+
+				"Temperatures are decoded from deci-kelvin. PM is µg/m³. VOC and NO2 are a 0–10 index. "+
+				"Formaldehyde is mg/m³ when hchr is present. PM, VOC, NO2, and formaldehyde use the Dyson app bands. "+
+				"set_rotation turns oscillation on or off and can set the lower and upper angles in degrees (0 to 355). "+
+				"It leaves heat and fan power unchanged. "+
 				"Omit device when only one is configured. "+
 				"list_devices does not touch the fan. The other tools talk to it on the LAN.",
 			cat.names(),
@@ -146,7 +154,7 @@ func newMCPServer(cat catalog, dry bool, timeout time.Duration) *mcp.Server {
 	}, t.listDevices)
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "get_status",
-		Description: "Read heat, fan, rotation, target temperature, and the room sensor.",
+		Description: "Read the fan's full state and air quality: heat, fan, oscillation and angles, temperatures, humidity, PM2.5, PM10, VOC, NO2, formaldehyde when reported, filter life, sleep timer, errors, and every other MQTT field. Includes a raw dump. Values are decoded (units, and OFF/INIT sentinels).",
 	}, t.getStatus)
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "set_heat",
@@ -158,7 +166,7 @@ func newMCPServer(cat catalog, dry bool, timeout time.Duration) *mcp.Server {
 	}, t.setFan)
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "set_rotation",
-		Description: "Turn oscillation on or off. Does not change heat or fan power.",
+		Description: "Turn oscillation on or off, and optionally set the lower and upper angles in degrees (0 to 355). Does not change heat or fan power.",
 	}, t.setRotation)
 	return server
 }
@@ -201,6 +209,8 @@ func (t *mcpTools) setRotation(ctx context.Context, _ *mcp.CallToolRequest, in r
 	return toolOutcome(runRotation(ctx, t.cat, t.dry, t.timeout, rotationRequest{
 		device: in.Device,
 		on:     *in.On,
+		low:    in.Low,
+		high:   in.High,
 	}))
 }
 

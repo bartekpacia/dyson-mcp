@@ -149,15 +149,17 @@ func TestMCP(t *testing.T) {
 			"oson": "OFF",
 		})
 	})
-	t.Run("status requests state", func(t *testing.T) {
+	t.Run("rotation angles", func(t *testing.T) {
+		text := callTool(t, ctx, session, "set_rotation", map[string]any{"on": true, "low": 45, "high": 180})
+		assertCommand(t, text, "purifier", "527M/ABC-US-EXAMPLE01/command", map[string]string{
+			"oson": "ON",
+			"osal": "0045",
+			"osau": "0180",
+		})
+	})
+	t.Run("status requests state and sensors", func(t *testing.T) {
 		text := callTool(t, ctx, session, "get_status", map[string]any{})
-		msg, data := commandParts(t, text)
-		if msg["msg"] != "REQUEST-CURRENT-STATE" || msg["mode-reason"] != "LAPP" {
-			t.Fatalf("message = %v", msg)
-		}
-		if len(data) != 0 {
-			t.Fatalf("request had data %v", data)
-		}
+		assertStatusRequests(t, text)
 	})
 
 	assertToolError := func(t *testing.T, name string, args map[string]any, want string) {
@@ -184,6 +186,9 @@ func TestMCP(t *testing.T) {
 	})
 	t.Run("speed while off", func(t *testing.T) {
 		assertToolError(t, "set_fan", map[string]any{"on": false, "speed": 3}, "speed needs the fan on")
+	})
+	t.Run("angle out of range", func(t *testing.T) {
+		assertToolError(t, "set_rotation", map[string]any{"on": true, "low": 356}, "0 to 355")
 	})
 
 	t.Run("public host behind a reverse proxy", func(t *testing.T) {
@@ -289,6 +294,23 @@ func TestCLIDryRun(t *testing.T) {
 		"hmod": "HEAT",
 		"hmax": "2965",
 	})
+
+	cmd = exec.Command(bin, "--dry-run", "--devices", devices, "rotation", "on", "--low", "45", "--high", "180")
+	out, err = cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("rotation: %v\n%s", err, out)
+	}
+	assertCommand(t, string(out), "purifier", "527M/ABC-US-EXAMPLE01/command", map[string]string{
+		"oson": "ON",
+		"osal": "0045",
+		"osau": "0180",
+	})
+
+	cmd = exec.Command(bin, "--dry-run", "--devices", devices, "rotation", "on", "--low", "400")
+	out, err = cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "0 to 355") {
+		t.Fatalf("angle 400: err=%v out=%s", err, out)
+	}
 
 	cmd = exec.Command(bin, "--devices", devices, "list")
 	out, err = cmd.CombinedOutput()
@@ -432,6 +454,22 @@ func assertCommand(t *testing.T, text, name, topic string, data map[string]strin
 		if _, ok := data[k]; !ok && v != "" {
 			t.Errorf("unexpected data[%s] = %q", k, v)
 		}
+	}
+}
+
+func assertStatusRequests(t *testing.T, text string) {
+	t.Helper()
+	lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("status lines = %d, want 2\n%s", len(lines), text)
+	}
+	msg, data := commandParts(t, lines[0])
+	if msg["msg"] != "REQUEST-CURRENT-STATE" || msg["mode-reason"] != "LAPP" || len(data) != 0 {
+		t.Fatalf("state request = %v data %v", msg, data)
+	}
+	msg, data = commandParts(t, lines[1])
+	if msg["msg"] != "REQUEST-PRODUCT-ENVIRONMENT-CURRENT-SENSOR-DATA" || msg["mode-reason"] != "LAPP" || len(data) != 0 {
+		t.Fatalf("environment request = %v data %v", msg, data)
 	}
 }
 
