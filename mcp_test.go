@@ -90,7 +90,7 @@ func TestMCP(t *testing.T) {
 	for _, tool := range lt.Tools {
 		got[tool.Name] = true
 	}
-	for _, name := range []string{"list_devices", "get_status", "set_heat", "set_fan"} {
+	for _, name := range []string{"list_devices", "get_status", "set_heat", "set_fan", "set_rotation"} {
 		if !got[name] {
 			t.Errorf("missing tool %s (have %v)", name, got)
 		}
@@ -135,6 +135,18 @@ func TestMCP(t *testing.T) {
 		assertCommand(t, text, "purifier", "527M/ABC-US-EXAMPLE01/command", map[string]string{
 			"fpwr": "OFF",
 			"hmod": "OFF",
+		})
+	})
+	t.Run("rotation on leaves heat and fan", func(t *testing.T) {
+		text := callTool(t, ctx, session, "set_rotation", map[string]any{"on": true})
+		assertCommand(t, text, "purifier", "527M/ABC-US-EXAMPLE01/command", map[string]string{
+			"oson": "ON",
+		})
+	})
+	t.Run("rotation off", func(t *testing.T) {
+		text := callTool(t, ctx, session, "set_rotation", map[string]any{"on": false})
+		assertCommand(t, text, "purifier", "527M/ABC-US-EXAMPLE01/command", map[string]string{
+			"oson": "OFF",
 		})
 	})
 	t.Run("status requests state", func(t *testing.T) {

@@ -117,6 +117,11 @@ type fanInput struct {
 	Speed  *int   `json:"speed,omitempty" jsonschema:"speed from 1 to 10, used when turning the fan on."`
 }
 
+type rotationInput struct {
+	Device string `json:"device,omitempty" jsonschema:"device name or serial. Omit when only one device is configured."`
+	On     *bool  `json:"on" jsonschema:"true turns oscillation on. false turns it off. Heat and fan power stay as they are."`
+}
+
 type mcpTools struct {
 	cat     catalog
 	dry     bool
@@ -129,6 +134,7 @@ func newMCPServer(cat catalog, dry bool, timeout time.Duration) *mcp.Server {
 		Instructions: fmt.Sprintf(
 			"Controls a Dyson purifier heater over MQTT on the local network. Devices: %s. "+
 				"Heat targets are 1°C to 37°C; fahrenheit is accepted too. "+
+				"set_rotation turns oscillation on or off and leaves heat and fan power unchanged. "+
 				"Omit device when only one is configured. "+
 				"list_devices does not touch the fan. The other tools talk to it on the LAN.",
 			cat.names(),
@@ -140,7 +146,7 @@ func newMCPServer(cat catalog, dry bool, timeout time.Duration) *mcp.Server {
 	}, t.listDevices)
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "get_status",
-		Description: "Read heat, fan, target temperature, and the room sensor.",
+		Description: "Read heat, fan, rotation, target temperature, and the room sensor.",
 	}, t.getStatus)
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "set_heat",
@@ -150,6 +156,10 @@ func newMCPServer(cat catalog, dry bool, timeout time.Duration) *mcp.Server {
 		Name:        "set_fan",
 		Description: "Turn the fan on or off, and optionally set its speed from 1 to 10. Off also turns the heater off.",
 	}, t.setFan)
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "set_rotation",
+		Description: "Turn oscillation on or off. Does not change heat or fan power.",
+	}, t.setRotation)
 	return server
 }
 
@@ -181,6 +191,16 @@ func (t *mcpTools) setFan(ctx context.Context, _ *mcp.CallToolRequest, in fanInp
 		device: in.Device,
 		on:     *in.On,
 		speed:  in.Speed,
+	}))
+}
+
+func (t *mcpTools) setRotation(ctx context.Context, _ *mcp.CallToolRequest, in rotationInput) (*mcp.CallToolResult, any, error) {
+	if in.On == nil {
+		return nil, nil, fmt.Errorf("set on to true or false")
+	}
+	return toolOutcome(runRotation(ctx, t.cat, t.dry, t.timeout, rotationRequest{
+		device: in.Device,
+		on:     *in.On,
 	}))
 }
 

@@ -119,6 +119,15 @@ func TestAPI(t *testing.T) {
 			"fnsp": "0005",
 		})
 	})
+	t.Run("rotation on", func(t *testing.T) {
+		status, body := apiRaw(t, http.MethodPost, base+"/v1/rotation?on=true&device=purifier", "")
+		if status != http.StatusOK {
+			t.Fatalf("status = %d, want 200 (%s)", status, body)
+		}
+		assertCommand(t, apiOutput(t, body), "purifier", "527M/ABC-US-EXAMPLE01/command", map[string]string{
+			"oson": "ON",
+		})
+	})
 	t.Run("fan off clears heat", func(t *testing.T) {
 		status, body := apiJSON(t, http.MethodPost, base+"/v1/fan", map[string]any{"device": "purifier", "on": false})
 		if status != http.StatusOK {
