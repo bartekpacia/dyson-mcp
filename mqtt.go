@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"maps"
 	"net"
 	"strings"
 	"sync"
@@ -36,9 +35,9 @@ func (d device) statusTopic() string {
 
 // talk dials the saved host. It does not discover the fan: opendyson's
 // discovery panics the process about ten seconds after a successful lookup.
-func talk(ctx context.Context, dev device, payload []byte, ready func(map[string]string) bool, settle time.Duration) (map[string]string, error) {
+func talk(ctx context.Context, dev device, payloads [][]byte, done func(map[string]string) bool, enough func(map[string]string) bool, settle time.Duration) (observation, error) {
 	if dev.host == "" {
-		return nil, errors.New("no host; run dyson-mcp import while the fan is on the LAN")
+		return observation{}, errors.New("no host; run dyson-mcp import while the fan is on the LAN")
 	}
 	link.Lock()
 	defer link.Unlock()
@@ -53,7 +52,7 @@ func talk(ctx context.Context, dev device, payload []byte, ready func(map[string
 		SetConnectTimeout(10 * time.Second).
 		SetOrderMatters(false))
 	if err := waitToken(ctx, client.Connect()); err != nil {
-		return nil, redact(err, dev.password)
+		return observation{}, redact(err, dev.password)
 	}
 	defer client.Disconnect(200)
 
@@ -66,12 +65,14 @@ func talk(ctx context.Context, dev device, payload []byte, ready func(map[string
 		}
 	})
 	if err := waitToken(ctx, sub); err != nil {
-		return nil, redact(err, dev.password)
+		return observation{}, redact(err, dev.password)
 	}
-	if err := waitToken(ctx, client.Publish(dev.commandTopic(), 2, false, payload)); err != nil {
-		return nil, redact(err, dev.password)
+	for _, payload := range payloads {
+		if err := waitToken(ctx, client.Publish(dev.commandTopic(), 2, false, payload)); err != nil {
+			return observation{}, redact(err, dev.password)
+		}
 	}
-	return collectState(ctx, ch, ready, settle)
+	return collectState(ctx, ch, done, enough, settle)
 }
 
 func waitToken(ctx context.Context, t paho.Token) error {
@@ -83,39 +84,48 @@ func waitToken(ctx context.Context, t paho.Token) error {
 	}
 }
 
-func collectState(ctx context.Context, ch <-chan []byte, ready func(map[string]string) bool, settle time.Duration) (map[string]string, error) {
-	merged := map[string]string{}
+// collectState merges fan messages until done reports a complete answer.
+// After settle, enough is also accepted, so a status read still returns the
+// device state when the sensor message never arrives. A cancelled context
+// returns that partial answer on the same terms.
+func collectState(ctx context.Context, ch <-chan []byte, done func(map[string]string) bool, enough func(map[string]string) bool, settle time.Duration) (observation, error) {
+	var obs observation
 	var (
-		timer   *time.Timer
-		grace   <-chan time.Time
-		settled bool
+		timer *time.Timer
+		grace <-chan time.Time
 	)
 	defer func() {
 		if timer != nil {
 			timer.Stop()
 		}
 	}()
+	ready := func() bool {
+		return done != nil && done(obs.merged())
+	}
+	partial := func() bool {
+		if ready() {
+			return true
+		}
+		return enough != nil && enough(obs.merged())
+	}
 	for {
 		select {
 		case <-ctx.Done():
-			if ready != nil && ready(merged) {
-				return merged, nil
+			if partial() {
+				return obs, nil
 			}
-			return nil, errors.New("fan did not answer")
+			return observation{}, errors.New("fan did not answer")
 		case <-grace:
 			grace = nil
-			settled = true
-			if ready == nil || ready(merged) {
-				return merged, nil
+			if partial() {
+				return obs, nil
 			}
 		case payload := <-ch:
-			fields, err := parseState(payload)
-			if err != nil {
+			if err := obs.add(payload); err != nil {
 				continue
 			}
-			maps.Copy(merged, fields)
-			if ready != nil && ready(merged) && (settle <= 0 || settled) {
-				return merged, nil
+			if ready() {
+				return obs, nil
 			}
 			if settle > 0 && timer == nil {
 				timer = time.NewTimer(settle)

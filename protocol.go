@@ -12,9 +12,10 @@ import (
 // hmax and tact are deci-kelvin: 2965 is 296.5 K, 23.4°C, 74.0°F.
 
 const (
-	msgSet     = "STATE-SET"
-	msgRequest = "REQUEST-CURRENT-STATE"
-	modeReason = "LAPP"
+	msgSet        = "STATE-SET"
+	msgRequest    = "REQUEST-CURRENT-STATE"
+	msgEnvRequest = "REQUEST-PRODUCT-ENVIRONMENT-CURRENT-SENSOR-DATA"
+	modeReason    = "LAPP"
 
 	heatOn  = "HEAT"
 	heatOff = "OFF"
@@ -30,6 +31,8 @@ type setData struct {
 	Hmod string `json:"hmod,omitempty"`
 	Hmax string `json:"hmax,omitempty"`
 	Oson string `json:"oson,omitempty"`
+	Osal string `json:"osal,omitempty"`
+	Osau string `json:"osau,omitempty"`
 }
 
 type command struct {
@@ -69,13 +72,21 @@ func fanCommand(on bool, speed *int) *setData {
 	return data
 }
 
-// rotationCommand only sets oscillation.
+// rotationCommand sets oscillation, and the angle range when low or high is set.
 // It does not change fan power or heat. The fan swings while it is running.
-func rotationCommand(on bool) *setData {
+// Angles are degrees, sent zero-padded, the same way the fan reports osal and osau.
+func rotationCommand(on bool, low, high *int) *setData {
+	data := &setData{Oson: fanOff}
 	if on {
-		return &setData{Oson: fanOn}
+		data.Oson = fanOn
 	}
-	return &setData{Oson: fanOff}
+	if low != nil {
+		data.Osal = fmt.Sprintf("%04d", *low)
+	}
+	if high != nil {
+		data.Osau = fmt.Sprintf("%04d", *high)
+	}
+	return data
 }
 
 func targetHmax(celsius, fahrenheit *float64) (string, error) {
@@ -201,23 +212,36 @@ func formatStatus(name, serial string, f map[string]string) string {
 		b.WriteByte('\n')
 	}
 	if o, ok := f["oson"]; ok {
+		on := o == fanOn
 		switch o {
 		case fanOn:
-			b.WriteString("rotation: on\n")
+			b.WriteString("rotation: on")
 		case fanOff:
-			b.WriteString("rotation: off\n")
+			b.WriteString("rotation: off")
 		default:
-			fmt.Fprintf(&b, "rotation: %s\n", o)
+			fmt.Fprintf(&b, "rotation: %s", o)
 		}
+		if extra := rotationExtra(f, on); extra != "" {
+			fmt.Fprintf(&b, ", %s", extra)
+		}
+		b.WriteByte('\n')
 	}
 	if raw, ok := f["tact"]; ok {
 		if s, err := formatDeciKelvin(raw); err == nil {
 			fmt.Fprintf(&b, "room: %s\n", s)
+		} else if label, ok := sentinelLabel(raw); ok {
+			fmt.Fprintf(&b, "room: %s\n", label)
+		} else {
+			fmt.Fprintf(&b, "room: %s\n", raw)
 		}
 	}
 	if raw, ok := f["hact"]; ok {
-		if n, ok := percent(raw); ok {
+		if n, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil && n >= 0 {
 			fmt.Fprintf(&b, "humidity: %d%%\n", n)
+		} else if label, ok := sentinelLabel(raw); ok {
+			fmt.Fprintf(&b, "humidity: %s\n", label)
+		} else {
+			fmt.Fprintf(&b, "humidity: %s\n", raw)
 		}
 	}
 	return b.String()
@@ -229,14 +253,6 @@ func speedLabel(s string) string {
 		return s
 	}
 	return strconv.Itoa(n)
-}
-
-func percent(s string) (int, bool) {
-	n, err := strconv.Atoi(strings.TrimSpace(s))
-	if err != nil || n < 0 || n > 100 {
-		return 0, false
-	}
-	return n, true
 }
 
 func formatCommand(dev device, payload []byte) string {

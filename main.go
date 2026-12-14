@@ -42,7 +42,7 @@ func main() {
 			},
 			{
 				Name:  "status",
-				Usage: "read heat, fan, and temperatures",
+				Usage: "read heat, fan, air quality, and the rest of the fan state",
 				Flags: []cli.Flag{deviceFlag()},
 				Action: func(ctx context.Context, cmd *cli.Command) error {
 					cat, err := loadCatalog(cmd.String("devices"))
@@ -130,9 +130,21 @@ func main() {
 				Arguments: []cli.Argument{
 					&cli.StringArg{Name: "state", UsageText: "on|off", Required: true},
 				},
-				Flags: []cli.Flag{deviceFlag()},
+				Flags: []cli.Flag{
+					deviceFlag(),
+					&cli.StringFlag{Name: "low", Usage: "lower angle in degrees, 0 to 355"},
+					&cli.StringFlag{Name: "high", Usage: "upper angle in degrees, 0 to 355"},
+				},
 				Action: func(ctx context.Context, cmd *cli.Command) error {
 					on, err := parseOnOff(cmd.StringArg("state"))
+					if err != nil {
+						return err
+					}
+					low, err := parseOptionalAngle(cmd.String("low"), "low")
+					if err != nil {
+						return err
+					}
+					high, err := parseOptionalAngle(cmd.String("high"), "high")
 					if err != nil {
 						return err
 					}
@@ -143,6 +155,8 @@ func main() {
 					text, err := runRotation(ctx, cat, cmd.Bool("dry-run"), cmd.Duration("timeout"), rotationRequest{
 						device: cmd.String("device"),
 						on:     on,
+						low:    low,
+						high:   high,
 					})
 					fmt.Fprint(cmd.Root().Writer, text)
 					return err
@@ -246,6 +260,17 @@ func parseOptionalFloat(s, name string) (*float64, error) {
 		return nil, fmt.Errorf("invalid %s %q", name, s)
 	}
 	return &v, nil
+}
+
+func parseOptionalAngle(s, name string) (*int, error) {
+	if s == "" {
+		return nil, nil
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil || n < 0 || n > 355 {
+		return nil, fmt.Errorf("invalid %s %q (want 0 to 355 degrees)", name, s)
+	}
+	return &n, nil
 }
 
 func parseSpeed(s string) (*int, error) {

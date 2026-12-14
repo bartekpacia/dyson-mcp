@@ -74,7 +74,7 @@ func TestMarshalCommandTime(t *testing.T) {
 	if got != want {
 		t.Fatalf("got  %s\nwant %s", got, want)
 	}
-	b, err = marshalCommand(msgSet, rotationCommand(true), at)
+	b, err = marshalCommand(msgSet, rotationCommand(true, nil, nil), at)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +82,16 @@ func TestMarshalCommandTime(t *testing.T) {
 	if string(b) != want {
 		t.Fatalf("got  %s\nwant %s", b, want)
 	}
-	b, err = marshalCommand(msgSet, rotationCommand(false), at)
+	low, high := 45, 180
+	b, err = marshalCommand(msgSet, rotationCommand(true, &low, &high), at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = `{"msg":"STATE-SET","time":"2026-12-09T18:00:00.123Z","mode-reason":"LAPP","data":{"oson":"ON","osal":"0045","osau":"0180"}}`
+	if string(b) != want {
+		t.Fatalf("got  %s\nwant %s", b, want)
+	}
+	b, err = marshalCommand(msgSet, rotationCommand(false, nil, nil), at)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,16 +128,70 @@ func TestCollectStateWaitsForSensor(t *testing.T) {
 	}()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	fields, err := collectState(ctx, ch, func(f map[string]string) bool {
-		_, heat := f["hmod"]
-		_, fan := f["fpwr"]
-		return heat && fan
-	}, 200*time.Millisecond)
+	obs, err := collectState(ctx, ch, statusComplete, hasHeatAndFan, 200*time.Millisecond)
 	if err != nil {
 		t.Fatal(err)
 	}
+	fields := obs.merged()
 	if fields["tact"] != "2915" || fields["hact"] != "0055" || fields["hmod"] != "HEAT" {
 		t.Fatalf("fields = %v", fields)
+	}
+}
+
+func TestConfirmReadyAngles(t *testing.T) {
+	low, high := 45, 180
+	ready := confirmReady(rotationCommand(true, &low, &high))
+	if !ready(map[string]string{"oson": "ON", "osal": "0045", "osau": "0180"}) {
+		t.Fatal("padded angles were rejected")
+	}
+	if ready(map[string]string{"oson": "ON", "osal": "0045", "osau": "0090"}) {
+		t.Fatal("wrong upper angle was accepted")
+	}
+	if ready(map[string]string{"oson": "OFF", "osal": "0045", "osau": "0180"}) {
+		t.Fatal("oscillation off was accepted")
+	}
+}
+
+func TestCheckAngle(t *testing.T) {
+	if err := checkAngle(nil, "low"); err != nil {
+		t.Fatal(err)
+	}
+	n := 355
+	if err := checkAngle(&n, "high"); err != nil {
+		t.Fatal(err)
+	}
+	n = 0
+	if err := checkAngle(&n, "low"); err != nil {
+		t.Fatal(err)
+	}
+	n = 356
+	if err := checkAngle(&n, "low"); err == nil || !strings.Contains(err.Error(), "0 to 355") {
+		t.Fatalf("err = %v", err)
+	}
+	n = -1
+	if err := checkAngle(&n, "high"); err == nil {
+		t.Fatal("negative angle was accepted")
+	}
+}
+
+func TestCollectStateReturnsStateWhenSensorIsQuiet(t *testing.T) {
+	ch := make(chan []byte, 1)
+	ch <- []byte(`{"product-state":{"hmod":"OFF","fpwr":"OFF"}}`)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	start := time.Now()
+	obs, err := collectState(ctx, ch, statusComplete, hasHeatAndFan, 40*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if time.Since(start) < 30*time.Millisecond {
+		t.Fatal("returned before the settle window")
+	}
+	if _, ok := obs.merged()["tact"]; ok {
+		t.Fatal("invented a sensor value")
+	}
+	if obs.merged()["hmod"] != "OFF" || obs.merged()["fpwr"] != "OFF" {
+		t.Fatalf("fields = %v", obs.merged())
 	}
 }
 
@@ -142,7 +205,7 @@ func TestCommandTopic(t *testing.T) {
 func TestTalkNeedsHost(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	_, err := talk(ctx, device{name: "purifier", serial: "ABC", topic: "527M", password: "secret"}, []byte("{}"), nil, 0)
+	_, err := talk(ctx, device{name: "purifier", serial: "ABC", topic: "527M", password: "secret"}, [][]byte{[]byte("{}")}, nil, nil, 0)
 	if err == nil || !strings.Contains(err.Error(), "no host") {
 		t.Fatalf("err = %v", err)
 	}
