@@ -29,6 +29,7 @@ type setData struct {
 	Fnsp string `json:"fnsp,omitempty"`
 	Hmod string `json:"hmod,omitempty"`
 	Hmax string `json:"hmax,omitempty"`
+	Oson string `json:"oson,omitempty"`
 }
 
 type command struct {
@@ -66,6 +67,15 @@ func fanCommand(on bool, speed *int) *setData {
 		data.Fnsp = fmt.Sprintf("%04d", *speed)
 	}
 	return data
+}
+
+// rotationCommand only sets oscillation.
+// It does not change fan power or heat. The fan swings while it is running.
+func rotationCommand(on bool) *setData {
+	if on {
+		return &setData{Oson: fanOn}
+	}
+	return &setData{Oson: fanOff}
 }
 
 func targetHmax(celsius, fahrenheit *float64) (string, error) {
@@ -189,6 +199,16 @@ func formatStatus(name, serial string, f map[string]string) string {
 			fmt.Fprintf(&b, ", speed %s", speedLabel(sp))
 		}
 		b.WriteByte('\n')
+	}
+	if o, ok := f["oson"]; ok {
+		switch o {
+		case fanOn:
+			b.WriteString("rotation: on\n")
+		case fanOff:
+			b.WriteString("rotation: off\n")
+		default:
+			fmt.Fprintf(&b, "rotation: %s\n", o)
+		}
 	}
 	if raw, ok := f["tact"]; ok {
 		if s, err := formatDeciKelvin(raw); err == nil {

@@ -74,6 +74,22 @@ func TestMarshalCommandTime(t *testing.T) {
 	if got != want {
 		t.Fatalf("got  %s\nwant %s", got, want)
 	}
+	b, err = marshalCommand(msgSet, rotationCommand(true), at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = `{"msg":"STATE-SET","time":"2026-12-09T18:00:00.123Z","mode-reason":"LAPP","data":{"oson":"ON"}}`
+	if string(b) != want {
+		t.Fatalf("got  %s\nwant %s", b, want)
+	}
+	b, err = marshalCommand(msgSet, rotationCommand(false), at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = `{"msg":"STATE-SET","time":"2026-12-09T18:00:00.123Z","mode-reason":"LAPP","data":{"oson":"OFF"}}`
+	if string(b) != want {
+		t.Fatalf("got  %s\nwant %s", b, want)
+	}
 }
 
 func TestParseState(t *testing.T) {

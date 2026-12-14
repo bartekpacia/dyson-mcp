@@ -125,6 +125,30 @@ func main() {
 				},
 			},
 			{
+				Name:  "rotation",
+				Usage: "turn oscillation on or off",
+				Arguments: []cli.Argument{
+					&cli.StringArg{Name: "state", UsageText: "on|off", Required: true},
+				},
+				Flags: []cli.Flag{deviceFlag()},
+				Action: func(ctx context.Context, cmd *cli.Command) error {
+					on, err := parseOnOff(cmd.StringArg("state"))
+					if err != nil {
+						return err
+					}
+					cat, err := loadCatalog(cmd.String("devices"))
+					if err != nil {
+						return err
+					}
+					text, err := runRotation(ctx, cat, cmd.Bool("dry-run"), cmd.Duration("timeout"), rotationRequest{
+						device: cmd.String("device"),
+						on:     on,
+					})
+					fmt.Fprint(cmd.Root().Writer, text)
+					return err
+				},
+			},
+			{
 				Name:  "import",
 				Usage: "write devices.json from `opendyson devices`",
 				Description: "Requires a completed `opendyson login`. Copies the local MQTT serial,\n" +

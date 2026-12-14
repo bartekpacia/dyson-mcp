@@ -23,6 +23,7 @@ func newAPI(cat catalog, dry bool, timeout time.Duration) http.Handler {
 	mux.HandleFunc("GET /v1/status", h.status)
 	mux.HandleFunc("POST /v1/heat", h.heat)
 	mux.HandleFunc("POST /v1/fan", h.fan)
+	mux.HandleFunc("POST /v1/rotation", h.rotation)
 	return mux
 }
 
@@ -98,6 +99,21 @@ func (h *apiHandler) fan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	text, err := runFan(r.Context(), h.cat, h.dry, h.timeout, in)
+	writeCall(w, text, err)
+}
+
+func (h *apiHandler) rotation(w http.ResponseWriter, r *http.Request) {
+	m, err := readParams(w, r)
+	if err != nil {
+		writeCall(w, "", err)
+		return
+	}
+	in, err := rotationFrom(m)
+	if err != nil {
+		writeCall(w, "", err)
+		return
+	}
+	text, err := runRotation(r.Context(), h.cat, h.dry, h.timeout, in)
 	writeCall(w, text, err)
 }
 
@@ -203,6 +219,20 @@ func fanFrom(m map[string]string) (fanRequest, error) {
 		return fanRequest{}, err
 	}
 	return fanRequest{device: m["device"], on: on, speed: speed}, nil
+}
+
+func rotationFrom(m map[string]string) (rotationRequest, error) {
+	if err := allowOnly(m, "device", "on"); err != nil {
+		return rotationRequest{}, err
+	}
+	on, ok, err := fieldBool(m, "on")
+	if err != nil {
+		return rotationRequest{}, err
+	}
+	if !ok {
+		return rotationRequest{}, clientError{errors.New("set on to true or false")}
+	}
+	return rotationRequest{device: m["device"], on: on}, nil
 }
 
 func allowOnly(m map[string]string, keys ...string) error {

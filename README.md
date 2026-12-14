@@ -9,6 +9,7 @@ dyson-mcp import
 dyson-mcp status
 dyson-mcp heat on --fahrenheit 74
 dyson-mcp fan on --speed 5
+dyson-mcp rotation on
 ```
 
 `import` reads `opendyson devices` and writes `devices.json` (mode 0600).
@@ -23,13 +24,14 @@ again. Re-run `import` if the fan gets a new address.
 another file.
 
 Heat targets are 1°C to 37°C. Turning heat on turns the fan on. Turning the
-fan off turns heat off.
+fan off turns heat off. Rotation only changes oscillation.
 
 ## MCP
 
 `dyson-mcp mcp` listens on `127.0.0.1:8081/mcp`. Every request needs
 `Authorization: Bearer TOKEN` (`--token` or `DYSON_TOKEN`, at least 26
-characters). Tools: `list_devices`, `get_status`, `set_heat`, `set_fan`.
+characters). Tools: `list_devices`, `get_status`, `set_heat`, `set_fan`,
+`set_rotation`.
 The same process serves the JSON API below.
 
 ```
@@ -64,6 +66,7 @@ GET  /v1/status?device=purifier
 POST /v1/heat?on=true&fahrenheit=74
 POST /v1/fan?on=true&speed=5
 POST /v1/fan?on=off
+POST /v1/rotation?on=true
 ```
 
 `device` is the name or the serial.
